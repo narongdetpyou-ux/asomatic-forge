@@ -1,0 +1,49 @@
+name: Forge CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: forge-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Repository checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Check tracked files and Python syntax
+        run: |
+          python3 -I - <<'PY'
+          import os, subprocess
+          from pathlib import Path
+          files = subprocess.check_output(['git', 'ls-files', '-z']).split(b'\0')
+          count = 0
+          for raw in filter(None, files):
+              path = Path(os.fsdecode(raw))
+              if path.is_symlink():
+                  raise SystemExit(f'Symlink detected: {path}')
+              if path.name in {'.env', 'credentials.json', 'id_rsa', 'id_ed25519'} or path.suffix in {'.pem', '.p12', '.key'}:
+                  raise SystemExit(f'Potential credential file: {path}')
+              if path.parts[0] == 'artifacts' and path.stat().st_size > 95 * 1024**2:
+                  raise SystemExit(f'Oversized artifact: {path}')
+              if path.suffix == '.py' and path.parts[0] != 'artifacts':
+                  compile(path.read_bytes(), str(path), 'exec')
+                  count += 1
+          print(f'Python files checked: {count}. PLE evaluation is separate.')
+          PY
+      - name: Run unittest suite when available
+        run: |
+          if [ -d tests ]; then
+            python3 -m unittest discover -s tests -v
+          else
+            echo '::notice::No tests directory yet. Only repository checks ran.'
+          fi
